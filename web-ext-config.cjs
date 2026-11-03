@@ -9,7 +9,6 @@
 module.exports = {
   ignoreFiles: [
     'test',
-    '.claude',
     'web-ext-artifacts',
     'README.md',
     'REVIEWERS.md',

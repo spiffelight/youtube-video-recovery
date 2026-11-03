@@ -120,10 +120,13 @@ console.log('\n=== files that would ship ===');
 {
   // Read the real packaging ignore list rather than a copy that would drift.
   const { ignoreFiles } = require('../web-ext-config.cjs');
-  const ignored = ignoreFiles.concat(['.git']);
   const shipped = walk('.').filter(
-    (f) => !ignored.some((i) => f.startsWith(`./${i}`) || f.includes(`/${i}/`))
-  ).map((f) => f.replace('./', ''));
+    (f) => !ignoreFiles.some((i) => f.startsWith(`./${i}`) || f.includes(`/${i}/`))
+  ).map((f) => f.replace('./', ''))
+   // web-ext omits dotfiles and dot-directories from the package by default,
+   // so anything hidden is not part of the add-on. Verified against the built
+   // zip: the only entries are the manifest, icons, src and LICENSE.
+   .filter((f) => !f.split('/').some((part) => part.startsWith('.')));
   shipped.forEach((f) => console.log(`        ${f}`));
   const strays = shipped.filter((f) => /\.(md|log|bak|tmp|orig)$/.test(f));
   report('no stray files', strays);
