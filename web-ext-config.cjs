@@ -10,9 +10,13 @@ module.exports = {
   ignoreFiles: [
     'test',
     'web-ext-artifacts',
+    'node_modules',
     'README.md',
     'REVIEWERS.md',
     'LISTING.md',
+    'CLAUDE.md',
+    'package.json',
+    'package-lock.json',
     'test/icon-preview.html',
     'web-ext-config.cjs'
   ]

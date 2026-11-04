@@ -1,0 +1,40 @@
+name: check
+
+# The offline half only. test:live hits archive.org and real YouTube, which
+# rate-limits and depends on third-party videos keeping their state — a red
+# build there would mean nothing about the code.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - run: npm ci
+
+      # dom-order and no-flicker drive a headless browser engine to produce a
+      # DOM dump. They skip themselves when none is found, so name the runner's
+      # Chrome explicitly rather than let the suite pass by skipping.
+      - name: Locate Chrome
+        run: |
+          test -x /usr/bin/google-chrome
+          echo "BROWSER_PATH=/usr/bin/google-chrome" >> "$GITHUB_ENV"
+
+      - run: npm run check
+
+      - run: npm run build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extension
+          path: web-ext-artifacts/*.zip

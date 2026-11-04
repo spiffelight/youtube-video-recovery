@@ -146,20 +146,33 @@ directive, so cross-origin archived thumbnails render fine.
 ## Development
 
 ```bash
-node test/run.mjs
+npm install
+npm run check
 ```
 
-Live integration check against four real IDs in known states: private, deleted,
-alive, and never-existed. The last is a fabrication guard — it must come back
-empty. Takes a few minutes; archive.org is slow and rate-limits (429/504 are
-normal, and the client backs off).
+`check` is lint plus every offline suite, and it is what CI runs. The list of
+suites lives in `package.json`, not here, so it cannot drift out of date. What
+each one is for:
+
+| suite | covers |
+| --- | --- |
+| `audit.mjs` | dead code, unused CSS, permissions, package contents |
+| `classify.mjs` | `playabilityStatus` mapping, including the no-panel cases |
+| `flow.mjs` | background state machine: fresh lookup, pause, resume, missing permissions |
+| `timeout.mjs` | per-request timeouts, manual stop, and the overall deadline |
+| `dom-order.mjs` | anchors to the visible error box, not a hidden placeholder |
+| `no-flicker.mjs` | decides once and stays quiet under DOM churn |
 
 ```bash
-node test/classify.mjs    # playabilityStatus mapping, incl. the no-panel cases
-node test/flow.mjs        # background state machine
-node test/dom-order.mjs   # anchors to the visible error box (headless browser)
-node test/audit.mjs       # dead code, permissions, package contents
+npm run test:live
 ```
+
+The two checks that need the network, kept out of `check` for that reason.
+`run.mjs` is a live integration check against four real IDs in known states:
+private, deleted, alive, and never-existed. The last is a fabrication guard — it
+must come back empty. Takes a few minutes; archive.org is slow and rate-limits
+(429/504 are normal, and the client backs off, and the run prints a preflight
+warning when archive.org is refusing outright).
 
 `dom-order.mjs` and `no-flicker.mjs` load the real `content.js` in a headless
 browser engine and assert against the serialized DOM dump, which is the only
@@ -208,7 +221,7 @@ stubs the background out entirely and could never have caught it. Set
 copy — useful for confirming they still fail when the flow regresses.
 
 ```bash
-node test/make-preview.mjs
+npm run preview-data
 ```
 
 Captures real probe output to `test/preview-data.js`, then `test/preview.html`
@@ -232,7 +245,7 @@ taken with the tab **fronted**: background tabs throttle rendering, so CSS
 transitions never advance and animated widths read as `0px`.
 
 ```bash
-npx web-ext lint --source-dir=. --self-hosted
+npm run lint
 ```
 
 Mozilla's own validator. Should report **0 errors** and one expected warning,
@@ -288,9 +301,8 @@ normally.
 ## Submitting to addons.mozilla.org
 
 ```bash
-npx web-ext lint --source-dir=. --self-hosted   # expect 0 errors
-node test/audit.mjs                             # expect AUDIT CLEAN
-npx web-ext build --source-dir=. --overwrite-dest
+npm run check   # expect 0 lint errors and every suite passing
+npm run build
 ```
 
 The built `.zip` in `web-ext-artifacts/` is the upload. It contains nine

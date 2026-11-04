@@ -1,0 +1,18 @@
+{
+  "name": "youtube-recall",
+  "version": "0.1.1",
+  "private": true,
+  "description": "Tooling for the YouTube Recall add-on. The add-on itself ships no JavaScript dependencies; this file exists so the checks are one command instead of a remembered list.",
+  "license": "MIT",
+  "scripts": {
+    "check": "npm run lint && npm test",
+    "test": "node test/audit.mjs && node test/classify.mjs && node test/flow.mjs && node test/timeout.mjs && node test/dom-order.mjs && node test/no-flicker.mjs",
+    "test:live": "node test/run.mjs && node test/live-firefox.mjs",
+    "lint": "web-ext lint --source-dir=. --self-hosted",
+    "build": "web-ext build --source-dir=. --overwrite-dest",
+    "preview-data": "node test/make-preview.mjs"
+  },
+  "devDependencies": {
+    "web-ext": "^10.8.0"
+  }
+}
