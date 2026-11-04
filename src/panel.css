@@ -262,6 +262,17 @@ html:not([dark]) .ytrp {
 }
 .ytrp-chip:hover { border-color: var(--ytrp-accent); color: var(--ytrp-accent); }
 
+/*
+ * The suggested next step when nothing playable survived. Accent border and
+ * text rather than a filled button: it is still one chip among several, and
+ * what it leads to is a search, not a confirmed copy.
+ */
+.ytrp-chip--urge {
+  border-color: var(--ytrp-accent);
+  color: var(--ytrp-accent);
+  font-weight: 500;
+}
+
 .ytrp-link { color: var(--ytrp-accent); text-decoration: none; }
 .ytrp-link:hover { text-decoration: underline; }
 

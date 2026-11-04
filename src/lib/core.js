@@ -1062,7 +1062,17 @@
       { label: 'Wayback', url: 'https://web.archive.org/web/2*/' + WATCH + id },
       { label: 'archive.org', url: 'https://archive.org/search?query=%22' + id + '%22' },
       { label: 'Filmot', url: 'https://filmot.com/video/' + id },
-      { label: 'Google', url: 'https://www.google.com/search?q=%22' + id + '%22' }
+      /*
+       * The only one of these that searches the open web rather than an
+       * archive, so it is the one left to try when no copy of the video
+       * itself was found. The panel highlights it in that case; `fallback`
+       * marks which chip that is, so the renderer need not know the labels.
+       */
+      {
+        label: 'Google',
+        url: 'https://www.google.com/search?q=%22' + id + '%22',
+        fallback: true
+      }
     ];
   }
 

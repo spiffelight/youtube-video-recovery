@@ -325,10 +325,18 @@
     return wrap;
   }
 
-  function linksRow(links) {
+  /*
+   * `urge` highlights the open-web chip. It is set when no copy of the video
+   * survived, where a web search is the only thing left to try — a re-upload
+   * shares the title but never the ID, so this is a lead, not a match.
+   */
+  function linksRow(links, urge) {
     var row = el('div', 'ytrp-links');
     row.appendChild(el('span', 'ytrp-links-label', 'Search'));
-    links.forEach(function (l) { row.appendChild(link(l.url, l.label, 'ytrp-chip')); });
+    links.forEach(function (l) {
+      var cls = urge && l.fallback ? 'ytrp-chip ytrp-chip--urge' : 'ytrp-chip';
+      row.appendChild(link(l.url, l.label, cls));
+    });
     return row;
   }
 
@@ -456,7 +464,8 @@
     }
 
     if (extra) info.appendChild(extra);
-    if (r.links) info.appendChild(linksRow(r.links));
+    // Metadata was recovered but no mirror: the video itself is still lost.
+    if (r.links) info.appendChild(linksRow(r.links, !r.mirror));
 
     body.appendChild(info);
     root.appendChild(body);
@@ -523,7 +532,7 @@
 
     info.appendChild(el('p', 'ytrp-empty', msg));
     if (r && r.localAvailable === false) info.appendChild(localHint());
-    if (r && r.links) info.appendChild(linksRow(r.links));
+    if (r && r.links) info.appendChild(linksRow(r.links, true));
     body.appendChild(info);
     root.appendChild(body);
     return root;

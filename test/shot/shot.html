@@ -115,15 +115,30 @@
       var record = window.__YTRP_RECORD;
 
       // Use the locally saved thumbnail so the shot renders offline and
-      // deterministically.
-      record.thumbnail = 'thumb.png';
-      record.thumbnailSource = 'archive.org';
+      // deterministically — but only when the record actually has one, or a
+      // record with no surviving thumbnail would be shown as having one.
+      if (record.thumbnail) {
+        record.thumbnail = 'thumb.png';
+        record.thumbnailSource = 'archive.org';
+      }
 
       var pr = { playabilityStatus: { status: 'LOGIN_REQUIRED', reason: 'This video is private' } };
       if (scene === 'empty') {
         pr = { playabilityStatus: { status: 'ERROR', reason: 'Video unavailable' } };
         document.getElementById('reason').textContent = 'Video unavailable';
       }
+
+      /*
+       * The recorded fixture is a snapshot and its `links` would freeze
+       * whatever shape externalLinks had on the day it was captured. The real
+       * background rebuilds them on every answer, including for a cache hit,
+       * so the harness does the same and cannot drift from the add-on.
+       */
+      var videoId = new URLSearchParams(location.search).get('v') || 'X1gxkuNzMf4';
+      function links() { return YTRecoverCore.externalLinks(videoId); }
+
+      // No mirror: metadata recovered, but no copy of the video survived.
+      if (scene === 'found-nomirror') delete record.mirror;
 
       var s = document.createElement('script');
       s.type = 'text/plain';
@@ -149,10 +164,11 @@
               if (scene === 'empty') {
                 emit({ type: 'update', done: true, paused: false, result: {
                   found: false, sources: [], localAvailable: false,
-                  verdict: 'gone-unconfirmed', links: record.links
+                  verdict: 'gone-unconfirmed', links: links()
                 } });
                 return;
               }
+              record.links = links();
               emit({ type: 'update', done: true, paused: false, result: record });
             }, 60);
           }
