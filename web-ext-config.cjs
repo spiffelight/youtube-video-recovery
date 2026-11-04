@@ -14,7 +14,7 @@ module.exports = {
     'README.md',
     'REVIEWERS.md',
     'LISTING.md',
-    'CLAUDE.md',
+    'AGENTS.md',
     'package.json',
     'package-lock.json',
     'test/icon-preview.html',
