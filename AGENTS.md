@@ -27,10 +27,3 @@ recorded data. They may stub transport — the port, the network — but every f
 panel displays comes from the live code path, because a frozen fixture silently keeps
 rendering whatever shape the code had on capture day. Both have already drifted this
 way once each.
-
-## Killing processes
-
-`web-ext run` starts a Firefox indistinguishable from the user's own. Kill it by the
-PID captured when you started it (`Start-Process -PassThru`, `$!`). `Stop-Process
--Name firefox` and `pkill -f firefox` match the user's running browser as well, and
-have already closed their session once.
