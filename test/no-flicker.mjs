@@ -87,6 +87,30 @@ console.log('\n=== a /live/ page whose error box is display:flex but 0x0 ===');
   check('exactly one lookup started', r.connects === 1, `${r.connects} connects`);
 }
 
+console.log('\n=== background disconnect during lookup ===');
+{
+  const r = render('disconnect');
+  check('early title stays available', r.panel?.includes('Early title'));
+  check('disconnect replaces spinner with retry', !r.timerVisible && r.panel?.includes('Retry'));
+}
+
+console.log('\n=== elapsed search time ===');
+{
+  const r = render('elapsed');
+  check('clock visible while waiting', r.waiting === '1s', r.waiting);
+  check('clock continues alongside the early title', r.partial === '2s', r.partial);
+  check('finished card removes clock', !r.timerVisible && r.panel.includes('Retry'));
+  check('timer did not start another lookup', r.connects === 1);
+}
+
+console.log('\n=== retry after an archive outage ===');
+{
+  const r = render('retry');
+  check('outage is not a miss', r.first?.includes('unavailable') && !r.first.includes('No archived record'));
+  check('button starts one fresh lookup', r.connects === 2);
+  check('file and title displayed', r.panel?.includes('Video file indexed') && r.panel.includes('Recovered title'));
+}
+
 console.log('\n=== an unavailable video, under the same churn ===');
 {
   const r = render('unavailable');

@@ -295,6 +295,7 @@ ext.runtime.onConnect.addListener(function (port) {
 
   port.onDisconnect.addListener(function () {
     if (subscribedId) unsubscribe(subscribedId, port);
+    if (session && session.lookup) session.lookup.stop();
     session = null;
   });
 
@@ -313,7 +314,9 @@ ext.runtime.onConnect.addListener(function (port) {
      * stopped or hit the deadline is cached for its speed but stays
      * resumable, so the archives can be tried again later.
      */
-    cacheSet(id, result, !!flags.done && !flags.paused && !flags.stoppedAs);
+    var complete = flags.done && !flags.paused && !flags.stoppedAs &&
+      !result.archiveUnavailable && !result.thumbnailUnavailable;
+    if (complete || result.found) cacheSet(id, result, complete);
   }
 
   function startArchives(id) {
@@ -371,7 +374,7 @@ ext.runtime.onConnect.addListener(function (port) {
         } });
         return HALT;
       }
-      return cacheGet(id);
+      return msg.retry ? null : cacheGet(id);
     }).then(function (cached) {
       /*
        * HALT, not null: `cacheGet` returns null on a cache miss, which is the
@@ -392,6 +395,7 @@ ext.runtime.onConnect.addListener(function (port) {
       };
 
       session.lookup = core.createLookup(id, {
+        refresh: !!msg.retry,
         onProgress: function (stage, state, detail) {
           emit(id, { type: 'progress', id: id, stage: stage, state: state,
                      detail: detail || null });
@@ -403,11 +407,11 @@ ext.runtime.onConnect.addListener(function (port) {
       });
 
       /*
-       * A cached answer is instant. If the previous sweep stopped early the
-       * archive half is still on the table, so the card is shown paused and
-       * nothing further runs until the viewer asks.
+       * YouTube can reload mid-lookup (e.g. themeRefresh=1). Only a found
+       * record has a resume button. Restart an unfinished empty lookup
+       * automatically, while still respecting completed negative results.
        */
-      if (cached) {
+      if (cached && (cached.complete || cached.found)) {
         cached.links = core.externalLinks(id);
         send({ type: 'update', result: cached, cached: true,
                paused: !cached.complete, done: !!cached.complete });
@@ -446,7 +450,7 @@ ext.runtime.onConnect.addListener(function (port) {
          * add a thumbnail and sometimes a full recording, but that is a
          * thirty-second question, and it should be asked rather than assumed.
          */
-        if (merged.found) {
+        if (merged.found && !msg.retry) {
           finish(id, merged, { paused: true, done: false });
           return;
         }

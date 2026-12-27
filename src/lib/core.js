@@ -231,7 +231,7 @@
 
     // A capture taken after the video died parses fine but yields no title.
     // That is the signal the caller uses to keep walking back through time.
-    if (!title) return null;
+    if (!title || /^(youtube|video unavailable|private video|deleted video)$/i.test(title)) return null;
 
     var channel = firstNonEmpty(
       jsonStr(html, 'ownerChannelName'),
@@ -313,16 +313,19 @@
   // An extension firing on every dead video hits this far sooner than a human
   // does, so every outbound request goes through one small queue.
   function makeLimiter(concurrency, minGapMs) {
-    var active = 0, last = 0, queue = [];
+    var active = 0, last = 0, queue = [], scheduled = false;
 
     function pump() {
-      if (active >= concurrency || !queue.length) return;
+      if (scheduled || active >= concurrency || !queue.length) return;
+      scheduled = true;
       var wait = Math.max(0, last + minGapMs - Date.now());
       setTimeout(function () {
+        scheduled = false;
         var job = queue.shift();
         if (!job) return;
         active++;
         last = Date.now();
+        pump();
         job.run().then(job.resolve, job.reject).then(function () {
           active--;
           pump();
@@ -367,6 +370,8 @@
       o.signal = ctx.signal;
       o.onRetry = ctx.onRetry;
       o.onError = ctx.onError;
+      o.onRateLimit = ctx.onRateLimit;
+      if (ctx.refresh) o.cache = 'reload';
       if (ctx.timeout && !o.timeout) o.timeout = ctx.timeout;
     }
     return o;
@@ -385,7 +390,7 @@
     attempt = attempt || 0;
 
     function retry(e, res) {
-      var cap = res ? MAX_ATTEMPTS : MAX_TIMEOUT_ATTEMPTS;
+      var cap = opts.attempts || (res ? MAX_ATTEMPTS : MAX_TIMEOUT_ATTEMPTS);
       // A deliberate abort is final; only transport failures are retried.
       if (aborted(opts.signal) || attempt + 1 >= cap) {
         if (res) return res;
@@ -422,9 +427,21 @@
         cache: opts.cache || 'default',
         headers: opts.headers || undefined,
         signal: ctl ? ctl.signal : undefined
-      }).then(function (res) { cleanup(); return res; },
-              function (e) { cleanup(); throw e; });
+      }).then(function (res) {
+        // fetch resolves at the headers. Keep the timer, outer abort listener
+        // and queue slot until the body has actually been consumed.
+        if (!res.ok) {
+          if (res.body) res.body.cancel().catch(function () {});
+          return res;
+        }
+        var read = opts.read || function (response) { return response.json(); };
+        return read(res).then(function (data) {
+          return { ok: true, status: res.status, data: data };
+        });
+      }).finally(cleanup);
     }).then(function (res) {
+      // Do not schedule a short retry against a server-requested cooldown.
+      if (res.status === 429 && res.headers.get('Retry-After')) return res;
       var retryable = res.status === 429 || res.status === 503 || res.status === 504;
       return retryable ? retry(null, res) : res;
     }, function (e) {
@@ -463,8 +480,9 @@
       return null;
     }
     return request(url, ctx && ctx.timeout ? ctx : reqOpts(ctx)).then(function (res) {
+      if (res.status === 429 && ctx && ctx.onRateLimit) ctx.onRateLimit();
       if (!res.ok) return failed();
-      return res.json().catch(failed);
+      return res.data;
     }).catch(failed);
   }
 
@@ -485,27 +503,37 @@
               encodeURIComponent(WATCH + id);
     return request(url, reqOpts(ctx)).then(function (res) {
       if (res.status !== 200) return { httpStatus: res.status, info: null };
-      return res.json().then(function (j) {
-        return {
-          httpStatus: 200,
-          info: {
-            title: j.title || null,
-            channel: j.author_name || null,
-            channelUrl: j.author_url || null,
-            thumbnail: j.thumbnail_url || null
-          }
-        };
-      }).catch(function () { return { httpStatus: 200, info: null }; });
+      var j = res.data;
+      return {
+        httpStatus: 200,
+        info: {
+          title: j.title || null,
+          channel: j.author_name || null,
+          channelUrl: j.author_url || null,
+          thumbnail: j.thumbnail_url || null
+        }
+      };
     }).catch(function () { return { httpStatus: 0, info: null }; });
   }
 
-  function cdx(params, ctx) {
+  function cdx(params, ctx, options) {
     var url = 'https://web.archive.org/cdx/search/cdx?' + params;
     // CDX routinely takes far longer than a plain metadata lookup and answers
     // 504 under load, so it gets its own, longer window.
-    return getJSON(url, reqOpts(ctx, { timeout: 30000 })).then(function (rows) {
-      if (!Array.isArray(rows) || rows.length < 2) return [];
+    return getJSON(url, reqOpts(ctx, options || { timeout: 30000 })).then(function (rows) {
+      if (!Array.isArray(rows)) {
+        if (ctx && ctx.onError) ctx.onError();
+        return [];
+      }
+      if (!rows.length) return [];
       var head = rows[0];
+      if (!Array.isArray(head) || head.indexOf('timestamp') < 0 ||
+          head.indexOf('original') < 0 || rows.slice(1).some(function (row) {
+            return !Array.isArray(row) || row.length !== head.length;
+          })) {
+        if (ctx && ctx.onError) ctx.onError();
+        return [];
+      }
       return rows.slice(1).map(function (r) {
         var o = {};
         for (var i = 0; i < head.length; i++) o[head[i]] = r[i];
@@ -524,10 +552,26 @@
    * when it died, rather than whatever it was called years earlier.
    */
   function probeWayback(id, ctx, maxFetches) {
-    maxFetches = maxFetches || 3;
-    var q = 'url=' + encodeURIComponent('youtube.com/watch?v=' + id) +
+    ctx.onRateLimit = function () { ctx.rateLimited = true; };
+    var paths = ['youtube.com/watch?v=', 'youtu.be/', 'youtube.com/live/',
+                 'youtube.com/embed/', 'youtube.com/shorts/'];
+    function next() {
+      if (!paths.length || ctx.rateLimited || aborted(ctx.signal)) return Promise.resolve(null);
+      return probePage(id, paths.shift() + id, ctx, maxFetches || 3)
+        .then(function (page) { return page || next(); });
+    }
+    return next();
+  }
+
+  function probePage(id, path, ctx, maxFetches) {
+    var q = 'url=' + encodeURIComponent(path) +
             '&output=json&filter=statuscode:200&collapse=digest&limit=25';
     return cdx(q, ctx).then(function (rows) {
+      // CDX folds case, YouTube IDs do not.
+      rows = rows.filter(function (row) {
+        return /^https?:\/\/(?:[\w-]+\.)*(?:youtube\.com|youtu\.be)\//i.test(row.original) &&
+          videoIdFromUrl(row.original) === id && /^\d{14}$/.test(row.timestamp);
+      });
       if (!rows.length) return null;
       rows.sort(function (a, b) { return b.timestamp.localeCompare(a.timestamp); });
 
@@ -539,16 +583,26 @@
         var url = 'https://web.archive.org/web/' + row.timestamp + 'id_/' +
                   (row.original || WATCH + id);
         // Archived watch pages are large; allow longer than a metadata call.
-        return request(url, reqOpts(ctx, { timeout: 35000 }))
-          .then(readBody)
+        return request(url, reqOpts(ctx, { timeout: 35000, read: readBody }))
+          .then(function (res) {
+            // Older captures share the same replay service and rate limit.
+            if (res.status === 429) {
+              ctx.rateLimited = true;
+              ctx.onError();
+              return null;
+            }
+            if (!res.ok) throw new Error('Replay unavailable');
+            return res.data;
+          })
           .then(function (html) {
+            if (ctx.rateLimited) return null;
             var info = parseArchivedPage(html);
             if (!info) return attempt();   // died before this capture
             info.source = {
               kind: 'wayback',
               timestamp: row.timestamp,
               date: waybackDate(row.timestamp),
-              url: 'https://web.archive.org/web/' + row.timestamp + '/' + WATCH + id
+              url: 'https://web.archive.org/web/' + row.timestamp + '/' + row.original
             };
             return info;
           })
@@ -558,7 +612,28 @@
           });
       }
       return attempt();
-    }).catch(function () { return null; });
+    }).catch(function () { ctx.onError(); return null; });
+  }
+
+  // The CDX alias resolves to historical playback URLs. Only inspect the
+  // index, never download media or expose the original signed playback URL.
+  function probeRecording(id, ctx) {
+    var key = 'wayback-fakeurl.archive.org/yt/' + id;
+    return cdx('url=' + encodeURIComponent(key) +
+      '&output=json&filter=statuscode:200&filter=mimetype:video/.*&limit=-10', ctx)
+      .then(function (rows) {
+        for (var i = rows.length - 1; i >= 0; i--) {
+          var row = rows[i];
+          if (row.statuscode !== '200' || !/^video\//.test(row.mimetype) ||
+              !/^\d{14}$/.test(row.timestamp)) continue;
+          var original = new URL(row.original);
+          var explicit = original.searchParams.get('video_id') ||
+            (original.hostname === 'wayback-fakeurl.archive.org' && original.pathname.split('/').pop());
+          if (explicit && explicit !== id) continue;
+          return 'https://web.archive.org/web/' + row.timestamp + 'id_/http://' + key;
+        }
+        return null;
+      });
   }
 
   function waybackDate(ts) {
@@ -590,7 +665,10 @@
     function attempt() {
       if (i >= names.length) return Promise.resolve(null);
       var url = 'https://i.ytimg.com/vi/' + id + '/' + names[i++] + '.jpg';
-      return request(url, reqOpts(ctx, { cache: 'force-cache' }))
+      return request(url, reqOpts(ctx, {
+        cache: 'force-cache',
+        read: function (res) { return res.arrayBuffer(); }
+      }))
         .then(function (res) {
           if (!res.ok) return attempt();
           return { url: url, source: 'YouTube' };
@@ -603,10 +681,16 @@
   // Thumbnails outlive watch pages surprisingly often — i.ytimg.com URLs get
   // crawled independently, so a dead video can still have a recoverable image.
   function probeArchivedThumbnail(id, ctx) {
-    var q = 'url=' + encodeURIComponent('i.ytimg.com/vi/' + id + '/') +
-            '&matchType=prefix&output=json&filter=statuscode:200' +
-            '&filter=mimetype:image/.*&collapse=urlkey&limit=40';
-    return cdx(q, ctx).then(function (rows) {
+    var path = 'i.ytimg.com/vi/' + id + '/';
+    var filters = '&output=json&filter=statuscode:200&filter=mimetype:image/.*';
+    var budget = { timeout: 10000, attempts: 1 };
+
+    function bestImage(rows, name) {
+      rows = rows.filter(function (row) {
+        var original = String(row.original).replace(/^https?:\/\//i, '');
+        return /^\d{14}$/.test(row.timestamp) && original.indexOf(path) === 0 &&
+          (!name || original.split('?')[0] === path + name);
+      });
       if (!rows.length) return null;
       rows.sort(function (a, b) {
         var ra = rankThumb(a.original), rb = rankThumb(b.original);
@@ -618,7 +702,29 @@
         url: 'https://web.archive.org/web/' + best.timestamp + 'im_/' + best.original,
         source: 'Wayback Machine'
       };
-    }).catch(function () { return null; });
+    }
+
+    // Broad CDX searches can fail even while exact lookups work. Switch
+    // queries on failure instead of retrying the same expensive prefix.
+    var prefixFailed = false;
+    var rateLimited = false;
+    ctx.onRateLimit = function () { rateLimited = true; };
+    var prefixCtx = { signal: ctx.signal, refresh: ctx.refresh, onRateLimit: ctx.onRateLimit };
+    prefixCtx.onError = function () { prefixFailed = true; };
+    var names = ['maxresdefault.jpg', 'hqdefault.jpg'];
+    function exact() {
+      if (rateLimited) { ctx.onError(); return Promise.resolve(null); }
+      if (!names.length || aborted(ctx.signal)) return Promise.resolve(null);
+      var name = names.shift();
+      return cdx('url=' + encodeURIComponent(path + name) + filters + '&limit=-1',
+                 ctx, budget).then(function (rows) {
+        return bestImage(rows, name) || exact();
+      });
+    }
+    return cdx('url=' + encodeURIComponent(path) + '&matchType=prefix' + filters +
+               '&collapse=urlkey&limit=40', prefixCtx, budget).then(function (rows) {
+      return prefixFailed ? exact() : bestImage(rows);
+    });
   }
 
   /*
@@ -648,7 +754,8 @@
               encodeURIComponent('"' + id + '"') +
               '&fl%5B%5D=identifier&rows=3&page=1&output=json';
     return getJSON(url, ctx).then(function (d) {
-      var docs = (d && d.response && d.response.docs) || [];
+      var docs = d && d.response && d.response.docs;
+      if (!Array.isArray(docs)) { ctx.onError(); return null; }
       if (!docs.length) return null;
 
       var i = 0;
@@ -661,7 +768,7 @@
         });
       }
       return attempt();
-    }).catch(function () { return null; });
+    }).catch(function () { ctx.onError(); return null; });
   }
 
   /*
@@ -852,6 +959,7 @@
   }
 
   function applyWaybackPart(out, wb) {
+    if (wb && wb.recording) out.recording = wb.recording;
     var page = wb && wb.page, thumb = wb && wb.thumb;
     if (page) {
       merge(out, page, ['title', 'channel', 'channelId', 'published',
@@ -892,7 +1000,7 @@
     applyWaybackPart(out, parts.wayback);
     applyIaPart(out, parts.ia);
     applyFastPart(out, parts.fast);
-    out.found = !!out.title;
+    out.found = !!(out.title || out.mirror || out.recording);
     return out;
   }
 
@@ -910,12 +1018,6 @@
       if (hit || (opts && opts.skipIaSearch)) return hit;
       return probeIaSearch(id, ctx);
     }).catch(function () { return null; });
-  }
-
-  function probeWaybackGroup(id, ctx) {
-    return Promise.all([probeWayback(id, ctx), probeArchivedThumbnail(id, ctx)])
-      .then(function (r) { return { page: r[0], thumb: r[1] }; })
-      .catch(function () { return {}; });
   }
 
   /*
@@ -943,12 +1045,15 @@
      */
     var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var endedAs = null;   // 'timeout' | 'stopped'
+    var finishEarly;
+    var interrupted = new Promise(function (resolve) { finishEarly = resolve; });
 
     var stageErrors = {};
 
     function ctxFor(stage) {
       return {
         signal: controller ? controller.signal : undefined,
+        refresh: opts.refresh,
         onRetry: function (attempt, max) {
           report(stage, 'retry', { attempt: attempt, max: max });
         },
@@ -960,6 +1065,7 @@
       if (endedAs) return;
       endedAs = reason;
       if (controller) controller.abort();
+      finishEarly();
     }
 
     // Whatever a probe returned, an aborted lookup reports why it stopped
@@ -990,24 +1096,41 @@
                              opts.deadlineMs || ARCHIVE_DEADLINE);
 
       var iaJob = probeIaGroup(id, ctxFor('ia'), opts).then(function (r) {
+        if (endedAs) return;
         parts.ia = r;
         settle('ia', !!r);
         publish(current(), 'ia');
       });
 
-      var wbJob = probeWaybackGroup(id, ctxFor('wayback')).then(function (r) {
-        parts.wayback = r;
-        settle('wayback', !!(r && (r.page || r.thumb)));
-        publish(current(), 'wayback');
+      var wb = parts.wayback = {};
+      var ctx = ctxFor('wayback');
+      function collect(key, job) {
+        return job.then(function (value) {
+          if (!value || endedAs) return;
+          wb[key] = value;
+          publish(current(), 'wayback');
+        }, key === 'thumb' ? thumbCtx.onError : ctx.onError);
+      }
+      var thumbCtx = ctxFor('thumbnail');
+      var wbJob = Promise.all([
+        collect('page', probeWayback(id, ctxFor('wayback'))),
+        collect('thumb', probeArchivedThumbnail(id, thumbCtx)),
+        collect('recording', probeRecording(id, ctx))
+      ]).then(function () {
+        if (!endedAs) settle('wayback', !!(wb.page || wb.recording));
       });
 
-      return Promise.all([iaJob, wbJob]).then(function () {
+      // Do not wait for a queued request or retry delay after stop/deadline.
+      return Promise.race([Promise.all([iaJob, wbJob]), interrupted]).then(function () {
         clearTimeout(timer);
         var out = current();
         out.stoppedAs = endedAs;
+        out.archiveUnavailable = !!(stageErrors.ia || stageErrors.wayback);
+        out.thumbnailUnavailable = !!(stageErrors.thumbnail && !out.thumbnail);
         return out;
       }, function (e) {
         clearTimeout(timer);
+        halt('error');
         var out = current();
         out.stoppedAs = endedAs || 'error';
         return out;

@@ -82,7 +82,11 @@ finish first.
    thumbnail cached; thumbnails also sometimes outlive the video.
 5. **`archive.org/metadata/youtube-<ID>`** — direct key lookup, `{}` on miss.
    A hit often includes the actual video file.
-6. **Wayback CDX + `id_` replay** — the general-purpose fallback.
+6. **Wayback CDX + `id_` replay** — try the watch page first, then the short
+   link, live, embed and Shorts URLs until a title turns up. The page, image
+   and video index report independently so a slow image cannot hold up a title.
+   The separate `wayback-fakeurl.archive.org/yt/` key is queried through CDX.
+   A video file listing does not guarantee playback. Only the viewer opens it.
 7. **archive.org full-text search** — for mirrors under non-standard identifiers.
 
 Filmot and Holodex are linked out to rather than queried: Filmot sits behind
@@ -158,7 +162,7 @@ each one is for:
 | --- | --- |
 | `audit.mjs` | dead code, unused CSS, permissions, package contents |
 | `classify.mjs` | `playabilityStatus` mapping, including the no-panel cases |
-| `flow.mjs` | background state machine: fresh lookup, pause, resume, missing permissions |
+| `flow.mjs` | background state machine, retry, reload and archive probes with controlled responses |
 | `timeout.mjs` | per-request timeouts, manual stop, and the overall deadline |
 | `dom-order.mjs` | anchors to the visible error box, not a hidden placeholder |
 | `no-flicker.mjs` | decides once and stays quiet under DOM churn |
@@ -262,10 +266,23 @@ from becoming a spinner with no end:
 
 | Bound | Value |
 |---|---|
-| Per-request timeout | 15s (35s for an archived watch page, which is large) |
+| Per-request timeout including body | 15s normally, 35s for page replay, 30s for CDX, 10s for thumbnail CDX |
 | Retry on 429/503/504 | up to 3 attempts, exponential backoff |
 | Retry on timeout | 2 attempts — the server already had its full window |
 | Whole archive phase | 120s deadline, then every in-flight request is aborted |
+
+Thumbnail CDX requests get one attempt each. When the prefix query fails,
+try the exact paths for `maxresdefault.jpg` then `hqdefault.jpg`. A successful
+empty prefix response needs no fallback. HTTP 429 stops further thumbnail
+requests and an exhausted replay rate limit stops the walk through older
+captures. A Retry-After header on 429 suppresses short retries.
+An image service outage is tracked
+separately so a recovered title remains useful.
+
+The timeout suite uses a local server that also sends headers and stalls
+mid-JSON. This reproduces the failure without waiting on Wayback. Keep the
+abort listener attached through body consumption, since fetch resolves as
+soon as headers arrive. The flow suite simulates the image outage separately.
 
 A stage that is retrying shows `retrying 2/3` rather than looking stalled, and
 one that is abandoned reports **timed out** or **stopped** rather than
@@ -273,8 +290,11 @@ one that is abandoned reports **timed out** or **stopped** rather than
 There is also a **×** control to stop the search by hand; whatever is already
 on the card stays.
 
-A lookup that timed out or was stopped is cached for its speed but is *not*
-marked complete, so the archives can be tried again later.
+Retry runs a fresh search for this ID, bypassing both the stored result and
+the browser's HTTP cache. A stopped, timed-out or partially unavailable
+search can keep a recovered result but never writes a completed miss.
+After a mid-search reload, an unfinished empty entry starts over automatically.
+Only a card with something to display can offer a manual resume.
 
 ## Storage
 

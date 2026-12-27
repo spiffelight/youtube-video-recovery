@@ -150,6 +150,7 @@
         function emit(m) { listeners.forEach(function (fn) { fn(m); }); }
         return {
           onMessage: { addListener: function (fn) { listeners.push(fn); } },
+          disconnect: function () { listeners = []; },
           onDisconnect: { addListener: function () {} },
           postMessage: function (msg) {
             if (!msg || msg.type !== 'start') return;

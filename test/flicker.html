@@ -95,19 +95,59 @@
           connect: function () {
             window.__connects++;
             var listeners = [];
+            var disconnected;
             return {
               onMessage: { addListener: function (fn) { listeners.push(fn); } },
-              onDisconnect: { addListener: function () {} },
+              disconnect: function () { listeners = []; },
+              onDisconnect: { addListener: function (fn) { disconnected = fn; } },
               postMessage: function (msg) {
                 if (!msg || msg.type !== 'start') return;
+                if (scene === 'disconnect') {
+                  listeners.forEach(function (fn) {
+                    fn({ type: 'update', done: false, result: {
+                      verdict: 'private', found: true, title: 'Early title', sources: []
+                    } });
+                  });
+                  setTimeout(disconnected, 1200);
+                  return;
+                }
+                if (scene === 'elapsed') {
+                  function send(done) {
+                    listeners.forEach(function (fn) {
+                      fn({ type: 'update', done: done, result: {
+                        verdict: 'private', found: true, title: 'Early title', sources: []
+                      } });
+                    });
+                  }
+                  setTimeout(function () {
+                    window.__waiting = document.querySelector('.ytrp-head .ytrp-elapsed')?.textContent;
+                    send(false);
+                  }, 1200);
+                  setTimeout(function () {
+                    window.__partial = document.querySelector('.ytrp-footer .ytrp-elapsed')?.textContent;
+                    send(true);
+                  }, 2350);
+                  return;
+                }
                 setTimeout(function () {
                   // Both playing scenes must be answered the way oEmbed would.
                   var result = scene.indexOf('playing') === 0
                     ? { verdict: 'ok', found: true, sources: [], links: [] }
                     : { verdict: 'private', found: false, sources: [], links: [] };
+                  if (scene === 'retry') {
+                    if (msg.retry) {
+                      result.found = true;
+                      result.title = 'Recovered title';
+                      result.recording = 'https://web.archive.org/web/20261225172300id_/http://wayback-fakeurl.archive.org/yt/' + msg.id;
+                    } else result.archiveUnavailable = true;
+                  }
                   listeners.forEach(function (fn) {
                     fn({ type: 'update', ok: true, done: true, result: result });
                   });
+                  if (scene === 'retry' && window.__connects === 1) {
+                    window.__first = document.getElementById('ytrp-panel').textContent;
+                    document.querySelector('.ytrp-footer button').click();
+                  }
                 }, 30);
               }
             };
@@ -139,6 +179,11 @@
         document.getElementById('result').textContent = JSON.stringify({
           scene: scene,
           connects: window.__connects,
+          waiting: window.__waiting,
+          partial: window.__partial,
+          timerVisible: !!document.querySelector('.ytrp-elapsed'),
+          first: window.__first,
+          panel: document.getElementById('ytrp-panel')?.textContent,
           panelPresent: !!document.getElementById('ytrp-panel'),
           mutations: n,
           enteredLookup: window.__logs.some(function (l) {

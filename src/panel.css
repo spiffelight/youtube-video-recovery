@@ -118,6 +118,16 @@ html:not([dark]) .ytrp {
 
 .ytrp-footer { display: inline-block; }
 
+.ytrp-elapsed {
+  color: var(--ytrp-dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ytrp-elapsed:empty { display: none; }
+.ytrp-footer .ytrp-elapsed { margin-left: 6px; }
+
 .ytrp-thumb { position: relative; }
 
 .ytrp-thumb img {
@@ -262,15 +272,54 @@ html:not([dark]) .ytrp {
 }
 .ytrp-chip:hover { border-color: var(--ytrp-accent); color: var(--ytrp-accent); }
 
-/*
- * The suggested next step when nothing playable survived. Accent border and
- * text rather than a filled button: it is still one chip among several, and
- * what it leads to is a search, not a confirmed copy.
- */
-.ytrp-chip--urge {
-  border-color: var(--ytrp-accent);
-  color: var(--ytrp-accent);
+/* Only the last-resort search gets a moving rim. The label stays still. */
+.ytrp-chip.ytrp-chip--urge {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border: 0;
+  padding: 4px 11px;
+  color: var(--ytrp-fg);
   font-weight: 500;
+}
+
+.ytrp-chip--urge::before,
+.ytrp-chip--urge::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+}
+
+.ytrp-chip--urge::before {
+  inset: 0 -100% 0 0;
+  background:
+    linear-gradient(110deg, transparent 33%, #ffffffca 40%, transparent 47%) 0 0 / 50% 100% repeat-x,
+    linear-gradient(90deg, #70abff, #b785ff, #ff81bb, #ffbf65, #52dfbd, #70abff) 0 0 / 50% 100% repeat-x;
+}
+
+.ytrp-chip--urge::after {
+  inset: 1.5px;
+  border-radius: inherit;
+  background: var(--ytrp-bg);
+}
+
+@keyframes ytrp-rainbow { to { transform: translateX(-50%); } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .ytrp-chip--urge::before { animation: ytrp-rainbow 5.6s linear infinite; }
+  .ytrp-chip--urge { transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1); }
+  .ytrp-chip--urge:active { transform: scale(.97); }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ytrp-chip--urge:hover::after { box-shadow: inset 0 0 9px #a278ff50; }
+}
+
+.ytrp-chip--urge:focus-visible { outline: 2px solid var(--ytrp-accent); outline-offset: 2px; }
+@media (forced-colors: active) {
+  .ytrp-chip.ytrp-chip--urge { border: 1px solid LinkText; }
+  .ytrp-chip--urge::before { display: none; }
 }
 
 .ytrp-link { color: var(--ytrp-accent); text-decoration: none; }

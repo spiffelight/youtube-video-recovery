@@ -42,6 +42,19 @@ column-narrow result onto the product page.
 
     Not affiliated with YouTube, Google, or the Internet Archive.
 
+## Release notes for 0.1.2
+
+    YouTube Recall now shows recovered titles while it continues looking for thumbnails and video files. A small timer shows how long the search has been running.
+
+    • Search more Wayback Machine URLs, including short links, livestreams, embeds and Shorts.
+    • See whether an archive lists a video file or only has information about the video.
+    • Use Retry to search again for one video without clearing your cache.
+    • Spot the Google search option more easily when no video file turns up.
+
+    Fixed searches that could get stuck after YouTube reloaded the page or an archive stopped responding mid-download. If the thumbnail index is unavailable, YouTube Recall now checks individual image URLs.
+
+    No new permissions are required.
+
 ## Categories
 
     Suggested: "Search Tools" or "Other"

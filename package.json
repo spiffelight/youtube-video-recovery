@@ -1,6 +1,6 @@
 {
   "name": "youtube-recall",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Tooling for the YouTube Recall add-on. The add-on itself ships no JavaScript dependencies; this file exists so the checks are one command instead of a remembered list.",
   "license": "MIT",

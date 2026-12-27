@@ -124,6 +124,20 @@ console.log('\n=== fresh lookup, nothing cached (the regression) ===');
   check('title recovered', final && final.result && final.result.title, 'Recovered Title');
 }
 
+console.log('\n=== YouTube reloads before the archive result arrives ===');
+{
+  const id = 'OvyHOzTbpDw';
+  const env = makeEnv({ cache: {
+    ['rec:' + id]: { at: Date.now(), data: { id, found: false, complete: false } }
+  } });
+  const sandbox = loadBackground(env, stubCore({ archiveTitle: 'Christmas Radio' }));
+  const { messages } = drive(env, sandbox, { type: 'start', id, state: 'private' });
+  await tick();
+  const final = messages.filter((m) => m.type === 'update').pop();
+  check('reload finishes without manual resume', final?.done, true);
+  check('reload recovers the archive title', final?.result.title, 'Christmas Radio');
+}
+
 console.log('\n=== fast phase finds a title -> pauses before archives ===');
 {
   const env = makeEnv({ perms: ['history'], localHit: { id: 'X1gxkuNzMf4', title: 'From History' } });
@@ -211,6 +225,137 @@ console.log('\n=== a real title survives the tombstone check, in any language ==
   check('shows the local title', last && last.result && last.result.title, 'Real Title');
   const kinds = (last && last.result && last.result.sources || []).map((s) => s.kind);
   check('history credited as a source', kinds.includes('your history'), true);
+}
+
+console.log('\n=== retry skips a cached miss and searches even with a fast title ===');
+{
+  const id = 'OvyHOzTbpDw';
+  const env = makeEnv({ cache: {
+    ['rec:' + id]: { at: Date.now(), data: { id, found: false, complete: true } }
+  } });
+  const sandbox = loadBackground(env, stubCore({ fastTitle: 'Fast', archiveTitle: 'Fresh' }));
+  const start = { type: 'start', id, state: 'private' };
+  const first = drive(env, sandbox, start);
+  await tick();
+  check('ordinary lookup respects cache', first.messages.at(-1)?.cached, true);
+  const second = drive(env, sandbox, { ...start, retry: true });
+  await tick();
+  check('retry reaches archive', second.messages.at(-1)?.result.title, 'Fresh');
+  check('cache refreshed', env.store['rec:' + id].data.title, 'Fresh');
+}
+
+console.log('\n=== a failed search must not cache an empty answer ===');
+{
+  const id = 'OvyHOzTbpDw';
+  const env = makeEnv();
+  const fake = stubCore({});
+  const lookup = fake.createLookup(id);
+  lookup.runArchives = async () => ({ ...lookup.current(), archiveUnavailable: true });
+  const sandbox = loadBackground(env, { ...fake, createLookup: () => lookup });
+  const { messages } = drive(env, sandbox, { type: 'start', id, state: 'private' });
+  await tick();
+  check('unavailability sent to panel', messages.at(-1)?.result.archiveUnavailable, true);
+  check('no negative cache entry', 'rec:' + id in env.store, false);
+}
+
+console.log('\n=== real archive probes with controlled transport ===');
+{
+  const id = 'OvyHOzTbpDw';
+  const realFetch = globalThis.fetch;
+  const head = ['timestamp', 'original', 'mimetype', 'statuscode'];
+  const ts = '20261225172300';
+  const paths = [];
+  const images = [];
+  let replays = 0;
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  let early = false;
+  let mode = 'fallback';
+  globalThis.fetch = async url => {
+    const key = new URL(url).searchParams.get('url');
+    if (url.includes('/metadata/')) return Response.json({});
+    if (url.includes('/web/')) {
+      replays++;
+      if (mode === 'limited') return new Response('', { status: 429, headers: { 'Retry-After': '60' } });
+      return new Response('<title>Christmas Radio - YouTube</title>');
+    }
+    if (key.startsWith('i.ytimg.com')) {
+      images.push(key.split('/').pop() || 'prefix');
+      if (mode === 'limited') return new Response('', { status: 429 });
+      if (mode === 'images' || mode === 'imageFailure') {
+        if (key.endsWith('/') || mode === 'imageFailure') return new Response('', { status: 503 });
+        if (key.endsWith('hqdefault.jpg')) {
+          return Response.json([head, [ts, 'https://' + key, 'image/jpeg', '200']]);
+        }
+      }
+      if (mode === 'fallback') await slow;
+      return Response.json([]);
+    }
+    if (key.startsWith('wayback-fakeurl')) {
+      return Response.json(mode === 'file'
+        ? [head, [ts, 'http://' + key, 'video/mp4', '200']] : []);
+    }
+    paths.push(key);
+    if (mode === 'limited') return Response.json([head,
+      [ts, 'https://' + key, 'text/html', '200'], ['20251225172300', 'https://' + key, 'text/html', '200']]);
+    if (mode === 'offline') return new Response('Unavailable', { status: 502 });
+    if (mode !== 'fallback') return Response.json([]);
+    if (key.startsWith('youtube.com/watch')) {
+      return Response.json([head, [ts, 'https://' + key.toLowerCase(), 'text/html', '200']]);
+    }
+    return Response.json(key.startsWith('youtube.com/shorts/')
+      ? [head, [ts, 'https://' + key, 'text/html', '200']] : []);
+  };
+  const guard = setTimeout(release, 8000);
+  try {
+    const run = () => core.createLookup(id, {
+      skipIaSearch: true,
+      onUpdate(r) {
+        if (r.title && mode === 'fallback') {
+          early = !released;
+          release();
+        }
+      }
+    }).runArchives();
+    let released = false;
+    slow.then(() => { released = true; });
+    const result = await run();
+    check('title delivered before thumbnail', early, true);
+    check('alternate page recovered', result.title, 'Christmas Radio');
+    check('source points at actual capture', result.sources[0]?.url.endsWith('/shorts/' + id), true);
+    check('tried all alternative paths', paths.join(','), ['youtube.com/watch?v=', 'youtu.be/',
+      'youtube.com/live/', 'youtube.com/embed/', 'youtube.com/shorts/'].map(p => p + id).join(','));
+    mode = 'file';
+    const file = await run();
+    check('file alone is a result', file.found, true);
+    check('video replay URL', file.recording?.endsWith('/yt/' + id), true);
+    mode = 'offline';
+    check('archive errors survive final merge', (await run()).archiveUnavailable, true);
+    mode = 'empty';
+    check('clean miss distinguished from error', (await run()).archiveUnavailable, false);
+    check('empty image index needs no fallback', images.every(i => i === 'prefix'), true);
+    images.length = 0;
+    mode = 'images';
+    const recovered = await run();
+    check('failed prefix falls back in resolution order', images.join(','), 'prefix,maxresdefault.jpg,hqdefault.jpg');
+    check('fallback returns replay URL', recovered.thumbnail,
+      'https://web.archive.org/web/' + ts + 'im_/https://i.ytimg.com/vi/' + id + '/hqdefault.jpg');
+    check('recovered fallback clears warning', recovered.thumbnailUnavailable, false);
+    mode = 'imageFailure';
+    const failed = await run();
+    check('failed image search identified', failed.thumbnailUnavailable, true);
+    check('image failure does not invalidate page search', failed.archiveUnavailable, false);
+    mode = 'limited';
+    images.length = paths.length = replays = 0;
+    const limited = await run();
+    check('rate limit reported as unavailable', limited.archiveUnavailable, true);
+    check('respects Retry-After across captures', replays, 1);
+    check('no alternate pages during cooldown', paths.length, 1);
+    check('no image fallback during cooldown', images.join(','), 'prefix');
+  } finally {
+    clearTimeout(guard);
+    globalThis.fetch = realFetch;
+  }
 }
 
 console.log('\n=== host permissions missing ===');

@@ -35,8 +35,9 @@ These are live third-party videos whose state could change. If one now plays
 normally, the panel correctly does nothing; any other private or deleted video
 works for testing.
 
-A lookup takes 10–30 seconds on first run because archive.org is slow. Progress
-is shown per source, and results are cached afterwards.
+Archive checks can take up to two minutes. The panel shows elapsed time,
+displays early results and offers Retry to bypass the cached result.
+Video file links come from archive indexes. Playback is not guaranteed.
 
 **Firefox host permissions:** because this is MV3, site access is not granted
 at install. If the panel does not appear, grant access for `youtube.com`,
@@ -48,7 +49,7 @@ at install. If the panel does not appear, grant access for `youtube.com`,
 |---|---|
 | `storage` | Caches lookup results so a repeat visit answers instantly, and remembers nothing else |
 | `https://www.youtube.com/*` | Content script on `/watch` and `/live` pages; also the oEmbed endpoint used to tell a private video from a deleted one |
-| `https://web.archive.org/*` | Wayback CDX index and archived watch pages |
+| `https://web.archive.org/*` | Wayback CDX page, thumbnail and video indexes, archived pages and thumbnail replay |
 | `https://archive.org/*` | Item metadata and community mirrors |
 | `history` *(optional)* | Off by default. If granted, the video ID is looked up in local history: a match supplies the original title and proves the video existed |
 | `bookmarks` *(optional)* | Off by default. Same purpose, for a bookmark saved while the video was alive |
@@ -92,5 +93,5 @@ record, 6 hours for a miss). The options page shows the count and can clear it.
 
 `test/run.mjs` live integration against the four video IDs above,
 `test/flow.mjs` background state machine, `test/timeout.mjs` timeout/abort
-behaviour against a server that never responds, `test/audit.mjs` dead code and
+behaviour against a server that stalls before or after headers, `test/audit.mjs` dead code and
 permission audit.

@@ -20,7 +20,15 @@ function check(name, ok, extra = '') {
 
 // Accepts the request, then holds it open forever.
 const sockets = [];
-const server = http.createServer((req, res) => { sockets.push(res); });
+let partial = 0;
+const server = http.createServer((req, res) => {
+  sockets.push(res);
+  if (req.url === '/partial') {
+    partial++;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.write('{"metadata":');
+  }
+});
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 console.log(`black-hole server on ${base}`);
@@ -70,6 +78,20 @@ console.log('\n=== deadline halts a phase that never finishes ===');
         `stoppedAs=${winner && winner.stoppedAs}`);
 }
 
+console.log('\n=== headers arrived but the response body stalls ===');
+globalThis.fetch = (url, opts) => realFetch(base + '/partial', opts);
+{
+  const guard = new Promise(resolve => setTimeout(() => resolve('HUNG'), 4000));
+  const result = await Promise.race([core.probeIaItem('X1gxkuNzMf4', { timeout: 350 }), guard]);
+  check('partial JSON timed out and retried once', result === null && partial === 2, partial + ' requests');
+  const before = partial;
+  const lookup = core.createLookup('X1gxkuNzMf4', { deadlineMs: 900 });
+  const final = await Promise.race([lookup.runArchives(),
+    new Promise(resolve => setTimeout(() => resolve(null), 2300))]);
+  check('deadline interrupts pending bodies', partial > before && final?.stoppedAs === 'timeout');
+  await new Promise(resolve => setTimeout(resolve, 150));
+  check('server saw all partial responses close', sockets.every(res => res.destroyed));
+}
 globalThis.fetch = realFetch;
 sockets.forEach((res) => { try { res.destroy(); } catch (e) {} });
 server.close();

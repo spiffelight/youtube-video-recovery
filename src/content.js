@@ -368,7 +368,7 @@
    */
   function searchingText(stageState) {
     var running = STAGES.filter(function (s) {
-      return stageState[s.key] === 'running';
+      return stageState[s.key] === 'running' || stageState[s.key] === 'retry';
     }).map(function (s) { return s.label; });
 
     if (!running.length) return 'Finishing…';
@@ -377,13 +377,29 @@
            ' and ' + running[running.length - 1] + '…';
   }
 
-  function archiveFooter(flags, stageState, onResume, onStop) {
-    if (flags.done) return null;
+  function archiveIssue(r) {
+    if (r.stoppedAs === 'stopped') return 'Search stopped';
+    if (r.stoppedAs === 'timeout') return 'Search timed out';
+    if (r.stoppedAs || r.archiveUnavailable) return 'Some archive checks were unavailable';
+    if (r.thumbnailUnavailable && r.found) return 'Thumbnail archive unavailable';
+    return '';
+  }
 
+  function archiveFooter(flags, stageState, onResume, onStop, onRetry) {
     var wrap = el('div', 'ytrp-hint ytrp-footer');
+    if (flags.done) {
+      var issue = archiveIssue(flags.result);
+      if (issue && flags.result.found) wrap.appendChild(el('span', null, issue + '. '));
+      var retry = el('button', 'ytrp-more', 'Retry');
+      retry.type = 'button';
+      retry.title = 'Search again without using the cached result';
+      retry.addEventListener('click', onRetry);
+      wrap.appendChild(retry);
+      return wrap;
+    }
     if (flags.paused) {
       wrap.appendChild(el('span', null,
-        'Archives not searched yet — they may hold a thumbnail or a full recording. '));
+        'Archive search incomplete. '));
       var btn = el('button', 'ytrp-more', 'Search archives');
       btn.type = 'button';
       btn.addEventListener('click', function () {
@@ -413,19 +429,20 @@
 
   function renderFound(verdict, r, extra) {
     var srcLabel = r.sources && r.sources.length
-      ? 'Recovered from ' + r.sources.map(function (s) {
+      ? r.sources.map(function (s) {
           return (SOURCE_NAMES[s.kind] || s.kind) + (s.date ? ' · ' + fmtDate(s.date) : '');
         }).join('  +  ')
-      : 'Recovered from archives';
+      : (r.recording ? 'Wayback Machine' : 'YouTube');
 
-    var root = shell(verdict, srcLabel);
+    var root = shell(verdict, (r.recording || r.mirror ? 'Video file indexed' : 'Metadata recovered') +
+      ' · ' + srcLabel);
     // Without an image the reserved thumbnail column just squeezes the text.
     var body = el('div', 'ytrp-body' + (r.thumbnail ? '' : ' ytrp-body--nothumb'));
 
     if (r.thumbnail) body.appendChild(thumbBlock(r.thumbnail, r.thumbnailSource));
 
     var info = el('div', 'ytrp-info');
-    info.appendChild(el('h3', 'ytrp-title', r.title));
+    info.appendChild(el('h3', 'ytrp-title', r.title || 'Untitled video'));
 
     if (r.channel) {
       var chLine = el('div', 'ytrp-channel');
@@ -457,15 +474,19 @@
         var m = el('div', 'ytrp-mirror');
         m.appendChild(el('span', 'ytrp-mirror-icon', '▶'));
         var size = r.mirror.sizeMB ? ' (' + fmtCount(r.mirror.sizeMB) + ' MB)' : '';
-        m.appendChild(el('span', null, 'A full copy is archived' + size + ' — '));
+        m.appendChild(el('span', null, 'Archived video file' + size + ' — '));
         m.appendChild(link(iaSource.url, 'open on archive.org'));
         info.appendChild(m);
       }
     }
 
+    if (r.recording) {
+      var recording = el('div', 'ytrp-mirror');
+      recording.appendChild(link(r.recording, 'Open video file in Wayback Machine'));
+      info.appendChild(recording);
+    }
     if (extra) info.appendChild(extra);
-    // Metadata was recovered but no mirror: the video itself is still lost.
-    if (r.links) info.appendChild(linksRow(r.links, !r.mirror));
+    if (r.links) info.appendChild(linksRow(r.links, !r.mirror && !r.recording));
 
     body.appendChild(info);
     root.appendChild(body);
@@ -511,8 +532,9 @@
     return wrap;
   }
 
-  function renderNotFound(verdict, r) {
-    var root = shell(verdict, 'No archived record found');
+  function renderNotFound(verdict, r, extra) {
+    var issue = archiveIssue(r);
+    var root = shell(verdict, issue || 'No archived record found');
     var body = el('div', 'ytrp-body ytrp-body--empty');
     var info = el('div', 'ytrp-info');
 
@@ -522,15 +544,18 @@
      * plainly instead of implying the video existed.
      */
     var msg;
-    if (verdict === 'private') {
-      msg = 'This video is private and no public archive captured it before it was hidden.';
+    if (issue) {
+      msg = 'The search could not finish. An archived copy may still exist.';
+    } else if (verdict === 'private') {
+      msg = 'This video is private. No title or video file was found in the archives checked.';
     } else if (r && r.existed) {
-      msg = 'You visited this video before, so it did exist — but no title was recorded locally and no public archive has a copy.';
+      msg = 'This link was saved locally, but the search found no title or video file.';
     } else {
-      msg = 'Nothing in the Wayback Machine or archive.org references this ID. It was either never crawled, or never existed — YouTube returns the same error for both.';
+      msg = 'No title or video file was found. YouTube gives the same error for deleted videos and IDs that never existed.';
     }
 
     info.appendChild(el('p', 'ytrp-empty', msg));
+    if (extra) info.appendChild(extra);
     if (r && r.localAvailable === false) info.appendChild(localHint());
     if (r && r.links) info.appendChild(linksRow(r.links, true));
     body.appendChild(info);
@@ -763,7 +788,7 @@
    */
   var documentId = currentVideoId();
 
-  function run(id, anchor) {
+  function run(id, anchor, retry) {
     var pr = id === documentId ? readPlayerResponse() : null;
     var state = pr
       ? core.classify(pr)
@@ -809,12 +834,39 @@
 
     var progress = renderProgress(verdict);
     var mounted = false;
+    var started = performance.now();
+    var elapsed = el('span', 'ytrp-elapsed');
+    elapsed.setAttribute('role', 'timer');
+    elapsed.setAttribute('aria-label', 'Elapsed search time');
+    var clock;
+
+    // Keep one clock across partial results. A retry or manual resume starts
+    // a new wait. Updating just the text leaves the card and spinner intact.
+    function showElapsed(after) {
+      after.after(elapsed);
+      function updateElapsed() {
+        var seconds = Math.floor((performance.now() - started) / 1000);
+        elapsed.textContent = seconds ? seconds + 's' : '';
+      }
+      updateElapsed();
+      clearInterval(clock);
+      clock = setInterval(function () {
+        if (!elapsed.isConnected) { clearInterval(clock); return; }
+        updateElapsed();
+      }, 1000);
+    }
+
+    function hideElapsed() {
+      clearInterval(clock);
+      elapsed.remove();
+    }
 
     function showProgress() {
       if (mounted) return;
       var a = findErrorAnchor();
       if (!a) return;
       mount(progress.root, a);
+      showElapsed(progress.root.querySelector('.ytrp-status'));
       mounted = true;
     }
 
@@ -824,7 +876,7 @@
      * ordinary video briefly flashed a "Looking for a record…" card before
      * oEmbed came back and it was torn down again.
      */
-    if (pr) showProgress();
+    if (pr || retry) showProgress();
 
     var port;
     try {
@@ -837,17 +889,39 @@
 
     var stageState = {};
 
+    function retrySearch() {
+      var current = findErrorAnchor();
+      if (!current || currentVideoId() !== id) return;
+      port.disconnect();
+      run(id, current, true);
+    }
+
     function resume() {
       log('resuming archive search for', id);
+      started = performance.now();
+      var footer = document.querySelector('#' + PANEL_ID + ' .ytrp-footer-text');
+      if (footer) showElapsed(footer);
       try { port.postMessage({ type: 'resume', id: id }); } catch (e) {}
     }
 
     function stop() {
+      hideElapsed();
       log('stopping archive search for', id);
       try { port.postMessage({ type: 'stop', id: id }); } catch (e) {}
     }
 
-    port.onMessage.addListener(function (m) {
+    // A suspended background page cannot deliver its deadline message.
+    // Keep any early title and offer Retry instead of leaving a spinner.
+    var lastResult = null;
+    var finished = false;
+    port.onDisconnect.addListener(function () {
+      hideElapsed();
+      if (!finished && activeId === id && currentVideoId() === id && (mounted || lastResult)) {
+        receive({ type: 'update', done: true, stoppedAs: 'error', result: lastResult });
+      }
+    });
+    port.onMessage.addListener(receive);
+    function receive(m) {
       if (!m || activeId !== id) return;
 
       if (m.type === 'progress') {
@@ -861,6 +935,8 @@
       }
 
       if (m.type !== 'update') return;
+      finished = !!m.done;
+      if (m.done || m.paused) hideElapsed();
 
       var anchorNow = findErrorAnchor();
       if (!anchorNow) return;
@@ -869,15 +945,17 @@
       if (m.error) log('lookup error:', m.error);
 
       if (!r) {
-        if (m.done) settle(id, 'lookup produced no result');
-        return;
+        if (!m.done) return;
+        r = m.result = { found: false, links: core.externalLinks(id), stoppedAs: 'error' };
       }
+      if (m.error || m.stoppedAs) r.stoppedAs = m.stoppedAs || 'error';
 
       var v = r.verdict || verdict;
 
       // After an SPA navigation the state came from oEmbed; if that says the
       // video is fine, there is nothing to show.
       if (core.healthy(v)) {
+        finished = true;
         settle(id, 'video is available - nothing to show');
         return;
       }
@@ -887,6 +965,7 @@
           (r.sources || []).map(function (s) { return s.kind; }).join(',') || 'none');
 
       if (r.needsHostAccess) { mount(renderNeedsAccess(v, r), anchorNow); return; }
+      lastResult = r;
 
       /*
        * Results are shown the moment there is anything to show, and replaced
@@ -894,14 +973,16 @@
        * finished.
        */
       if (r.found) {
-        mount(renderFound(v, r, archiveFooter(m, stageState, resume, stop)), anchorNow);
+        var card = renderFound(v, r, archiveFooter(m, stageState, resume, stop, retrySearch));
+        mount(card, anchorNow);
+        if (!m.done && !m.paused) showElapsed(card.querySelector('.ytrp-footer-text'));
       } else if (m.done) {
-        mount(renderNotFound(v, r), anchorNow);
+        mount(renderNotFound(v, r, archiveFooter(m, stageState, resume, stop, retrySearch)), anchorNow);
       } else {
         // Confirmed unavailable but nothing found yet: now the card is earned.
         showProgress();
       }
-    });
+    }
 
     /*
      * The page's own words for why this video will not play, in whatever
@@ -911,6 +992,7 @@
      */
     port.postMessage({
       type: 'start',
+      retry: !!retry,
       id: id,
       state: state.state,
       pageTitle: document.title,
